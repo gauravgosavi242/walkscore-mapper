@@ -1,4 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Node (legacy, kept for safety)
 node_modules/
+
+# App
 .env
 data/
 *.log
