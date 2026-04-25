@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""CLI grid sampler — run independently of the web server."""
+"""CLI grid sampler — uses OSM (Overpass API) for amenity data."""
 import argparse
 import asyncio
 import os
+import signal
 import sys
 from pathlib import Path
 
-# allow running from project root or scripts/ dir
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from dotenv import load_dotenv
@@ -17,9 +17,11 @@ from lib.sampler import BBox, Sampler
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Walk Score grid sampler for SF Bay Area")
+    p = argparse.ArgumentParser(description="OSM-based walkability grid sampler")
     p.add_argument("--status", action="store_true", help="Print cache count and exit")
     p.add_argument("--step", type=int, default=None, help="Override STEP_METERS")
+    p.add_argument("--force", action="store_true",
+                   help="Force re-fetch of OSM data (ignore amenities cache)")
     return p.parse_args()
 
 
@@ -32,11 +34,6 @@ async def main():
         c.close()
         return
 
-    api_key = os.getenv("WALKSCORE_API_KEY", "")
-    if not api_key:
-        print("ERROR: WALKSCORE_API_KEY missing — copy .env.example to .env and set your key")
-        sys.exit(1)
-
     bbox = BBox(
         lat_min=float(os.getenv("BBOX_LAT_MIN", "37.0")),
         lat_max=float(os.getenv("BBOX_LAT_MAX", "38.5")),
@@ -44,29 +41,32 @@ async def main():
         lng_max=float(os.getenv("BBOX_LNG_MAX", "-121.5")),
     )
     step = args.step or int(os.getenv("STEP_METERS", "1000"))
-    delay_ms = int(os.getenv("API_DELAY_MS", "200"))
 
-    sampler = Sampler(api_key=api_key, bbox=bbox, step_meters=step, delay_ms=delay_ms)
-
-    def on_ctrl_c():
-        print("\n[sampler] stopping...")
-        sampler.stop()
+    sampler = Sampler(bbox=bbox, step_meters=step)
 
     loop = asyncio.get_event_loop()
-    loop.add_signal_handler(__import__("signal").SIGINT, on_ctrl_c)
+    loop.add_signal_handler(signal.SIGINT,
+                            lambda: (print("\n[sampler] stopping..."), sampler.stop()))
 
-    print(f"[sampler] bbox={bbox.__dict__} step={step}m delay={delay_ms}ms")
+    print(f"[sampler] bbox={bbox.asdict()} step={step}m source=OSM")
+
+    last_phase = ""
 
     def progress(s):
-        pct = (s["processed"] / s["total"] * 100) if s["total"] else 0
-        print(
-            f"\r[sampler] {s['processed']}/{s['total']} ({pct:.1f}%) "
-            f"cache={s['cacheHits']} api={s['apiCalls']} err={s['errors']}",
-            end="",
-            flush=True,
-        )
+        nonlocal last_phase
+        if s["phase"] != last_phase:
+            print(f"\n[phase] {s['phase']}")
+            last_phase = s["phase"]
+        if s["phase"] == "scoring" and s["total"]:
+            pct = s["processed"] / s["total"] * 100
+            print(
+                f"\r[sampler] {s['processed']}/{s['total']} ({pct:.1f}%) "
+                f"errors={s['errors']}",
+                end="",
+                flush=True,
+            )
 
-    result = await sampler.run(on_progress=progress)
+    result = await sampler.run(on_progress=progress, force_refetch=args.force)
     print(f"\n[sampler] done: {result}")
 
 

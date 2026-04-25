@@ -1,52 +1,76 @@
-# Walk Score Bay Area Heatmap — Implementation Plan
+# walkscore-mapper — Implementation Plan
 
 ## Goal
-Visualize Walk Score, Transit Score, and Bike Score across the SF Bay Area (South Bay, East Bay, Silicon Valley) as toggleable Google Maps heatmaps. Local-first, portable Node.js + Express app.
+Visualize walkability, transit access, and bikeability across the SF Bay Area as toggleable heatmaps. Local-first, no per-call API limits.
 
 ## Architecture
 
 ```
 ┌────────────────────┐         ┌──────────────────────┐         ┌──────────────────┐
-│  Browser (index)   │ ◄─────► │  Express server.js   │ ◄─────► │  Walk Score API  │
-│  Google Maps JS    │  /api   │  proxy + cache       │         └──────────────────┘
-│  HeatmapLayer x3   │         │  grid sampler        │
-└────────────────────┘         │  SQLite cache        │
+│  Browser (index)   │ ◄─────► │  FastAPI server.py   │         │  Overpass API    │
+│  Google Maps JS    │  /api   │  Sampler + scoring   │ ◄─────► │  (OSM data)      │
+│  HeatmapLayer x3   │         │  SQLite cache        │ (1x)    └──────────────────┘
+└────────────────────┘         │  Amenity index       │
                                └──────────────────────┘
 ```
 
-- **Backend**: Node.js + Express. Serves static frontend, proxies Walk Score API, runs grid sampler.
-- **Cache**: SQLite (`better-sqlite3`) keyed on rounded `(lat,lng)` to dedupe API calls.
-- **Config**: `.env` — `PORT`, `WALKSCORE_API_KEY`, `GOOGLE_MAPS_API_KEY`, grid params.
-- **Frontend**: Static HTML + JS, Google Maps JS API w/ Visualization library.
+## Data flow
 
-## Data Flow
+1. Operator runs `python scripts/sample.py` (or hits `POST /api/sample`).
+2. Sampler calls Overpass API **twice**:
+   - All amenities in bbox (one query, ~40k results for Bay Area)
+   - All public transit stops in bbox (one query, ~37k results)
+3. Sampler builds two scipy KD-trees for fast spatial lookups.
+4. For each grid point: query trees within 1 mi (walk) / 0.5 mi (transit), score 0–100.
+5. Persist to SQLite + emit `data/scores.json`.
+6. Frontend hits `/api/scores` → renders 3 toggleable heatmap layers.
 
-1. Operator runs `npm run sample` → backend iterates grid over bounding box, calls Walk Score API per cell, stores in SQLite + emits `data/scores.json`.
-2. User loads `/` → Express serves `index.html`, injects `GOOGLE_MAPS_API_KEY` via `/api/config`.
-3. Frontend fetches `/api/scores` → array of `{lat, lng, walk, transit, bike}`.
-4. Frontend builds 3 `HeatmapLayer` instances; toggles via checkboxes; rebinds radius/opacity on `zoom_changed`.
+## Scoring algorithm — walk score
 
-## Grid Calculation
+For each grid point:
 
-- Bounding box: `LAT_MIN=37.0, LAT_MAX=38.5, LNG_MIN=-123.0, LNG_MAX=-121.5`.
-- Resolution: `STEP_METERS=1000` (default; configurable via env). 1000m ≈ ~0.009° lat, ~0.0114° lng at 37.7°N.
-- Lat step: `meters / 111320`. Lng step: `meters / (111320 * cos(lat))` (recomputed per row).
-- Total points at 1km: ~166 lat × ~133 lng ≈ ~22k. At 500m: ~88k. Default 1km balances coverage vs API quota.
+1. Find amenities within 1 mile via KD-tree.
+2. Group by category (9 categories from OSM `amenity=`, `shop=`, `leisure=`, `tourism=` tags).
+3. For each category, take top-N nearest, apply distance decay weight (0.25 mi=1.0, 1 mi=0.0).
+4. Sum saturation × max_points across categories; cap at 100.
 
-## Walk Score API
+Categories + max_points sum to 100:
 
-- Endpoint: `https://api.walkscore.com/score`
-- Params: `format=json`, `lat`, `lon`, `wsapikey`, `transit=1`, `bike=1`
-- Response: `{walkscore, description, transit:{score}, bike:{score}, ...}`
-- Rate limit handling: pluggable delay (`API_DELAY_MS`, default 200ms), retry-on-429 w/ exponential backoff, max retries 5.
-- Free tier: 5000 calls/day. Sampler resumable — cache hits skip the wire.
+| Category      | max count | max points |
+|---------------|-----------|------------|
+| Grocery       | 1         | 18         |
+| Restaurant    | 15        | 18         |
+| Shopping      | 8         | 13         |
+| Coffee        | 4         | 8          |
+| Bank          | 2         | 6          |
+| Park          | 3         | 9          |
+| School        | 3         | 9          |
+| Books         | 1         | 5          |
+| Entertainment | 5         | 14         |
+| **Total**     |           | **100**    |
 
-## Cache Schema (SQLite)
+Reference: Walk Score's published methodology — https://www.walkscore.com/methodology.shtml
+
+## Transit score
+
+Count public transport stops (bus, BART, Caltrain, Muni, tram, train station) within 0.5 mi. Apply sqrt scaling so density saturates gradually:
+
+```
+score = sqrt(stop_count) * 13
+```
+
+Capped at 100. OSM Bay Area transit data is dense — full credit by ~60 stops.
+
+## Bike score
+
+Best-effort proxy: total amenity density within 1 mi. Higher density correlates with cycling-friendly urban fabric.
+
+## Cache schema (SQLite)
 
 ```sql
 CREATE TABLE scores (
-  lat_key TEXT NOT NULL,    -- lat rounded to 4 decimals
-  lng_key TEXT NOT NULL,    -- lng rounded to 4 decimals
+  lat_key TEXT NOT NULL,
+  lng_key TEXT NOT NULL,
   lat REAL, lng REAL,
   walk INTEGER, transit INTEGER, bike INTEGER,
   fetched_at INTEGER,
@@ -54,46 +78,46 @@ CREATE TABLE scores (
 );
 ```
 
-4-decimal precision ≈ 11m — dedupe near-duplicate grid points across runs.
+Plus persisted OSM data:
+- `data/amenities.json` — full amenity list (~3 MB for Bay Area)
+- `data/transit_stops.json` — full stop list (~1 MB)
 
-## Frontend Heatmap
+## Why this beats Walk Score API
 
-- Three `google.maps.visualization.HeatmapLayer` — one per metric.
-- Weighted points: `{location: LatLng, weight: score}`.
-- Custom gradient (16-stop) interpolating:
-  - 0–39 → `#FFCCCB` (light red)
-  - 40–79 → `#FFA500` (orange)
-  - 80–100 → `#006400` (deep green)
-- `dissipating: true`, `maxIntensity: 100`.
-- Zoom-reactive: `radius = base * 2^(zoom - 11)`, `opacity = 0.4 + 0.04*(zoom-11)` clamped to [0.4, 0.85]. Recomputed on `zoom_changed`.
-- Layer toggle: 3 checkboxes; `setMap(null)` / `setMap(map)`.
+| Aspect | Walk Score API | OSM-based (this project) |
+|---|---|---|
+| API key | Required | Not needed |
+| Quota | 5k calls/day | None (one Overpass query per refresh) |
+| 22k-point Bay Area sample | 5 days | ~90 seconds |
+| Re-score (algorithm tweak) | Re-runs all API calls | Instant — local data |
+| Score methodology | Black-box | Transparent, tunable |
 
 ## Endpoints
 
-| Method | Path           | Description                                  |
-|--------|----------------|----------------------------------------------|
-| GET    | `/`            | static `index.html`                          |
-| GET    | `/api/config`  | `{googleMapsApiKey, bbox, defaultZoom}`      |
-| GET    | `/api/scores`  | cached score array                           |
-| POST   | `/api/sample`  | trigger grid sampler (background job)        |
-| GET    | `/api/sample/status` | progress: fetched/total/errors          |
+| Method | Path                     | Description                                  |
+|--------|--------------------------|----------------------------------------------|
+| GET    | `/`                      | Static `index.html`                          |
+| GET    | `/docs`                  | Swagger UI                                   |
+| GET    | `/api/config`            | `{googleMapsApiKey, bbox, defaultCenter}`    |
+| GET    | `/api/scores`            | Score array                                  |
+| POST   | `/api/sample`            | Trigger sampler (background task)            |
+| GET    | `/api/sample/status`     | Progress (phase + counts)                    |
+| POST   | `/api/sample/stop`       | Stop in-flight sampler                       |
 
 ## Files
 
-- `server.js` — Express, routes, static serve.
-- `lib/cache.js` — SQLite wrapper.
-- `lib/walkscore.js` — API client w/ retry.
-- `lib/sampler.js` — grid iterator + job runner.
-- `scripts/sample.js` — CLI entry: `npm run sample`.
-- `public/index.html` — UI shell, map div, toggles, legend.
-- `public/map.js` — heatmap logic, zoom handler.
-- `public/styles.css` — minimal layout.
-- `.env.example` — template.
-- `README.md` — setup, run, package instructions.
+- `server.py` — FastAPI app, routes, static serve.
+- `lib/cache.py` — SQLite wrapper (stdlib sqlite3).
+- `lib/osm_walkability.py` — Overpass client, KD-tree, scoring algorithm.
+- `lib/sampler.py` — grid generator + job runner with phases.
+- `scripts/sample.py` — CLI entry point.
+- `public/index.html` — UI shell with glassmorphism panel.
+- `public/map.js` — heatmap rendering, zoom-reactive radius/opacity.
+- `public/styles.css` — Inter font, modern layout.
+- `.env.example` — single key needed (Google Maps).
+- `requirements.txt` — fastapi, uvicorn, httpx, scipy, python-dotenv.
 
 ## Portability
 
-- All deps in `package.json`. `npm install && npm start`.
-- No global state outside `data/cache.db` and `data/scores.json` (gitignored).
-- Port via `PORT` env var. API keys via `.env`.
-- Tar/zip excludes `node_modules` and `data/`.
+Python 3.10+. Single venv. No native dependencies (scipy ships wheels).
+`.env` for keys/config. Tar excludes `.venv`, `data/`, `.env`.

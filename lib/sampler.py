@@ -1,13 +1,30 @@
+"""
+Grid sampler — uses OSM-based walkability instead of Walk Score API.
+Workflow:
+  1. fetch_amenities + fetch_transit_stops (2 Overpass queries — fast)
+  2. Build KD-tree indices
+  3. Score each grid point locally (no network)
+  4. Persist to SQLite cache + scores.json
+"""
 import asyncio
 import json
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from .cache import ScoreCache, DATA_DIR
-from .walkscore import fetch_score
+from .osm_walkability import (
+    WalkabilityIndex,
+    TransitIndex,
+    fetch_amenities,
+    fetch_transit_stops,
+    save_amenities,
+    load_amenities,
+    AMENITIES_FILE,
+    score_bike,
+)
 
 M_PER_DEG_LAT = 111_320.0
 
@@ -19,8 +36,13 @@ class BBox:
     lng_min: float
     lng_max: float
 
+    def asdict(self) -> dict:
+        return {"lat_min": self.lat_min, "lat_max": self.lat_max,
+                "lng_min": self.lng_min, "lng_max": self.lng_max}
+
 
 def build_grid(bbox: BBox, step_meters: float) -> list[tuple[float, float]]:
+    """Generates a grid covering the bbox at given resolution."""
     lat_step = step_meters / M_PER_DEG_LAT
     points: list[tuple[float, float]] = []
     lat = bbox.lat_min
@@ -43,6 +65,7 @@ def export_json(cache: ScoreCache) -> Path:
 @dataclass
 class SamplerState:
     running: bool = False
+    phase: str = "idle"  # idle | fetching_amenities | fetching_transit | scoring | done
     total: int = 0
     processed: int = 0
     cache_hits: int = 0
@@ -51,10 +74,13 @@ class SamplerState:
     last_error: str | None = None
     started_at: int | None = None
     finished_at: int | None = None
+    amenities_count: int = 0
+    transit_count: int = 0
 
     def as_dict(self, cached: int = 0) -> dict:
         return {
             "running": self.running,
+            "phase": self.phase,
             "total": self.total,
             "processed": self.processed,
             "cacheHits": self.cache_hits,
@@ -63,20 +89,20 @@ class SamplerState:
             "lastError": self.last_error,
             "startedAt": self.started_at,
             "finishedAt": self.finished_at,
+            "amenitiesCount": self.amenities_count,
+            "transitCount": self.transit_count,
             "cached": cached,
         }
 
 
 class Sampler:
-    def __init__(self, api_key: str, bbox: BBox, step_meters: float, delay_ms: int):
-        self.api_key = api_key
+    def __init__(self, bbox: BBox, step_meters: float, **kwargs):
+        # accept legacy api_key kwarg silently (no longer needed)
         self.bbox = bbox
         self.step_meters = step_meters
-        self.delay_s = delay_ms / 1000.0
         self.cache = ScoreCache()
         self.state = SamplerState()
         self._abort = False
-        self._task: asyncio.Task | None = None
 
     def status(self) -> dict:
         return self.state.as_dict(cached=self.cache.count())
@@ -84,45 +110,76 @@ class Sampler:
     def stop(self):
         self._abort = True
 
-    async def run(self, on_progress: Callable | None = None):
+    async def run(self, on_progress: Callable | None = None, force_refetch: bool = False):
         if self.state.running:
             raise RuntimeError("Sampler already running")
-        if not self.api_key:
-            raise RuntimeError("WALKSCORE_API_KEY missing")
 
         points = build_grid(self.bbox, self.step_meters)
         self.state = SamplerState(
             running=True,
+            phase="fetching_amenities",
             total=len(points),
             started_at=int(time.time() * 1000),
         )
         self._abort = False
 
-        for lat, lng in points:
-            if self._abort:
-                break
-            cached = self.cache.get(lat, lng)
-            if cached and cached["walk"] is not None:
-                self.state.cache_hits += 1
-            else:
-                try:
-                    s = await fetch_score(lat, lng, self.api_key)
-                    self.cache.put(lat, lng, s["walk"], s["transit"], s["bike"])
-                    self.state.api_calls += 1
-                    if self.delay_s > 0:
-                        await asyncio.sleep(self.delay_s)
-                except Exception as exc:
-                    self.state.errors += 1
-                    self.state.last_error = str(exc)
-                    if "quota" in str(exc).lower() or "invalid api key" in str(exc).lower():
-                        self._abort = True
-                        break
-
-            self.state.processed += 1
-            if on_progress and self.state.processed % 25 == 0:
+        try:
+            # Phase 1: fetch amenities (cache-first)
+            amenities = None if force_refetch else load_amenities()
+            if amenities is None:
+                amenities = await fetch_amenities(self.bbox.asdict())
+                save_amenities(amenities)
+                self.state.api_calls += 1
+            self.state.amenities_count = len(amenities)
+            if on_progress:
                 on_progress(self.status())
 
-        export_json(self.cache)
-        self.state.running = False
-        self.state.finished_at = int(time.time() * 1000)
+            # Phase 2: fetch transit stops
+            self.state.phase = "fetching_transit"
+            stops_file = DATA_DIR / "transit_stops.json"
+            if force_refetch or not stops_file.exists():
+                stops = await fetch_transit_stops(self.bbox.asdict())
+                stops_file.write_text(json.dumps(stops))
+                self.state.api_calls += 1
+            else:
+                stops = json.loads(stops_file.read_text())
+            self.state.transit_count = len(stops)
+            if on_progress:
+                on_progress(self.status())
+
+            # Phase 3: build indices
+            self.state.phase = "scoring"
+            walk_idx = WalkabilityIndex(amenities)
+            transit_idx = TransitIndex(stops)
+
+            # Phase 4: score grid
+            for lat, lng in points:
+                if self._abort:
+                    break
+                cached = self.cache.get(lat, lng)
+                if cached and cached["walk"] is not None and not force_refetch:
+                    self.state.cache_hits += 1
+                else:
+                    try:
+                        walk = walk_idx.score_walk(lat, lng)
+                        transit = transit_idx.score(lat, lng)
+                        bike = score_bike(lat, lng, walk_idx)
+                        self.cache.put(lat, lng, walk, transit, bike)
+                    except Exception as exc:
+                        self.state.errors += 1
+                        self.state.last_error = str(exc)
+                self.state.processed += 1
+                if on_progress and self.state.processed % 500 == 0:
+                    on_progress(self.status())
+
+            export_json(self.cache)
+            self.state.phase = "done"
+        except Exception as exc:
+            self.state.errors += 1
+            self.state.last_error = str(exc)
+            self.state.phase = "error"
+        finally:
+            self.state.running = False
+            self.state.finished_at = int(time.time() * 1000)
+
         return self.status()
