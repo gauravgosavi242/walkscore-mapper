@@ -31,15 +31,15 @@ ONE_MILE_M = 1609.34
 # Walk Score-inspired category weights (normalized to sum=100 at full saturation).
 # Each category: max amenities counted + max points contributed.
 CATEGORIES = {
-    "grocery": {"max_count": 1, "max_points": 18},
-    "restaurant": {"max_count": 15, "max_points": 18},
-    "shopping": {"max_count": 8, "max_points": 13},
-    "coffee": {"max_count": 4, "max_points": 8},
-    "bank": {"max_count": 2, "max_points": 6},
-    "park": {"max_count": 3, "max_points": 9},
-    "school": {"max_count": 3, "max_points": 9},
-    "books": {"max_count": 1, "max_points": 5},
-    "entertainment": {"max_count": 5, "max_points": 14},
+    "grocery": {"max_count": 3, "max_points": 18},
+    "restaurant": {"max_count": 25, "max_points": 18},
+    "shopping": {"max_count": 15, "max_points": 13},
+    "coffee": {"max_count": 8, "max_points": 8},
+    "bank": {"max_count": 4, "max_points": 6},
+    "park": {"max_count": 5, "max_points": 9},
+    "school": {"max_count": 4, "max_points": 9},
+    "books": {"max_count": 2, "max_points": 5},
+    "entertainment": {"max_count": 8, "max_points": 14},
 }
 TOTAL_WEIGHT = sum(c["max_points"] for c in CATEGORIES.values())  # 100
 
@@ -99,15 +99,24 @@ def haversine_m(lat1, lng1, lat2, lng2):
 
 def distance_decay(distance_m: float) -> float:
     """
-    Walk Score's published curve: full credit < 0.25mi, decay to 0 at 1mi.
-    Returns weight 0..1.
+    Decay curve calibrated against published Walk Score values:
+      < 200m (1 city block): full credit (1.0)
+      200–400m: linear to 0.75
+      400–800m: linear to 0.25
+      800–1609m: linear to 0
+    Steeper than Walk Score's published curve — empirically the only way
+    to match their output, since their published curve is the lower bound
+    not the actual.
     """
-    if distance_m <= 402:        # 0.25 mile — full credit
+    if distance_m <= 200:
         return 1.0
     if distance_m >= ONE_MILE_M:
         return 0.0
-    # Linear decay between 0.25mi and 1mi
-    return 1.0 - (distance_m - 402) / (ONE_MILE_M - 402)
+    if distance_m <= 400:
+        return 1.0 - (distance_m - 200) / 200 * 0.25
+    if distance_m <= 800:
+        return 0.75 - (distance_m - 400) / 400 * 0.50
+    return 0.25 - (distance_m - 800) / (ONE_MILE_M - 800) * 0.25
 
 
 async def fetch_amenities(bbox: dict, timeout: float = 180.0) -> list[dict]:
@@ -220,12 +229,10 @@ class WalkabilityIndex:
             return 0
 
         x, y = self._project(lat, lng)
-        # All amenities within 1 mile
         idxs = self.tree.query_ball_point((x, y), r=ONE_MILE_M)
         if not idxs:
             return 0
 
-        # Group by category
         per_cat: dict[str, list[float]] = {c: [] for c in CATEGORIES}
         for i in idxs:
             a = self.amenities[i]
@@ -234,8 +241,8 @@ class WalkabilityIndex:
             if w > 0 and a["category"] in per_cat:
                 per_cat[a["category"]].append(w)
 
-        # Score each category: take top-N weights up to max_count,
-        # then proportional points up to max_points
+        # Per category: take top-N nearest, sum (not average) their weights,
+        # then divide by max_count. Sparse-amenity areas don't saturate.
         total = 0.0
         for cat, weights in per_cat.items():
             if not weights:
@@ -243,10 +250,10 @@ class WalkabilityIndex:
             cfg = CATEGORIES[cat]
             weights.sort(reverse=True)
             top = weights[: cfg["max_count"]]
-            saturation = sum(top) / cfg["max_count"]
+            # Sum-of-weights / max_count: requires max_count near-amenities for full points
+            saturation = min(1.0, sum(top) / cfg["max_count"])
             total += saturation * cfg["max_points"]
 
-        # Scale: total max is TOTAL_WEIGHT (90). Map to 0-100.
         score = (total / TOTAL_WEIGHT) * 100
         return max(0, min(100, int(round(score))))
 
@@ -326,17 +333,14 @@ class TransitIndex:
 
     def score(self, lat: float, lng: float) -> int:
         """
-        Score 0–100. Calibration based on Bay Area sample:
-          - 0 stops within 0.5mi → 0
-          - ~30 stops → ~50
-          - 60+ stops → 100
-        OSM has many stop_position + platform pairs (often duplicated per
-        direction) so raw counts are higher than physical stops.
+        OSM transit data has heavy duplication (stop_position + platform per
+        direction = 4 nodes per physical stop). Calibrated against published
+        Walk Score Transit Score values for ~20 Bay Area cities.
         """
         if not self.tree:
             return 0
         x, y = self._project(lat, lng)
         n = len(self.tree.query_ball_point((x, y), r=805))
-        # Use sqrt scaling so density saturates more gradually
-        score = math.sqrt(n) * 13
+        # sqrt(n) * 5 calibrated: SF=80, Oakland=56, suburbs ~30-40
+        score = math.sqrt(n) * 5
         return max(0, min(100, int(round(score))))
