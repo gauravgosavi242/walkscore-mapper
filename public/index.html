@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Bay Area Walkability Heatmap</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <aside id="panel">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <h1>Bay Area Score Map</h1>
+    </div>
+    <p class="subtitle">Walk · Transit · Bike</p>
+
+    <div class="status" id="status">Initializing</div>
+
+    <div class="section">
+      <p class="section-title">Layers</p>
+
+      <label class="layer-toggle" data-metric="walk">
+        <input type="checkbox" id="toggleWalk" checked />
+        <span class="layer-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M9 21l3-9 4 5-2 4"/><path d="M9 12l-3 3"/><path d="M16 17l3 1"/></svg>
+        </span>
+        <span class="layer-info">
+          <span class="layer-name">Walk Score</span>
+          <span class="layer-desc">Pedestrian-friendly areas</span>
+        </span>
+        <span class="layer-switch"></span>
+      </label>
+
+      <label class="layer-toggle" data-metric="transit">
+        <input type="checkbox" id="toggleTransit" />
+        <span class="layer-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="16" rx="2"/><path d="M4 11h16"/><circle cx="8.5" cy="15.5" r="1"/><circle cx="15.5" cy="15.5" r="1"/><path d="M8 19l-2 3"/><path d="M16 19l2 3"/></svg>
+        </span>
+        <span class="layer-info">
+          <span class="layer-name">Transit Score</span>
+          <span class="layer-desc">Public transit access</span>
+        </span>
+        <span class="layer-switch"></span>
+      </label>
+
+      <label class="layer-toggle" data-metric="bike">
+        <input type="checkbox" id="toggleBike" />
+        <span class="layer-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="17" r="3.5"/><circle cx="18" cy="17" r="3.5"/><path d="M6 17l4-8h4l4 8"/><path d="M10 9l-2-3h-2"/><path d="M14 9h2"/></svg>
+        </span>
+        <span class="layer-info">
+          <span class="layer-name">Bike Score</span>
+          <span class="layer-desc">Cycling infrastructure</span>
+        </span>
+        <span class="layer-switch"></span>
+      </label>
+    </div>
+
+    <div class="section">
+      <p class="section-title">Score Gradient</p>
+      <div class="gradient-bar"></div>
+      <div class="gradient-labels">
+        <span>0 · Low</span>
+        <span>50 · Mid</span>
+        <span>100 · High</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <p class="section-title">Data Sampler</p>
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btnSample">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+          Run Sample
+        </button>
+        <button class="btn btn-secondary" id="btnStop">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+          Stop
+        </button>
+      </div>
+
+      <div class="sampler-meta">
+        <div class="meta-card">
+          <div class="meta-label">Cached</div>
+          <div class="meta-value" id="metaCached">0</div>
+        </div>
+        <div class="meta-card">
+          <div class="meta-label">Progress</div>
+          <div class="meta-value" id="metaProgress">—</div>
+        </div>
+        <div class="meta-card">
+          <div class="meta-label">API Calls</div>
+          <div class="meta-value" id="metaApi">0</div>
+        </div>
+        <div class="meta-card">
+          <div class="meta-label">Errors</div>
+          <div class="meta-value" id="metaErrors">0</div>
+        </div>
+      </div>
+
+      <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+    </div>
+
+    <p class="hint">Zoom <kbd>+</kbd> / <kbd>−</kbd> — radius and opacity scale dynamically. Toggle layers to compare metrics.</p>
+  </aside>
+
+  <script src="map.js"></script>
+  <script>
+    (async () => {
+      const cfg = await fetch('/api/config').then((r) => r.json());
+      window.__APP_CONFIG__ = cfg;
+      const status = document.getElementById('status');
+      if (!cfg.googleMapsApiKey) {
+        status.textContent = 'Set GOOGLE_MAPS_API_KEY in .env, then restart';
+        status.style.background = 'rgba(239, 68, 68, 0.1)';
+        status.style.borderColor = 'rgba(239, 68, 68, 0.25)';
+        return;
+      }
+      const s = document.createElement('script');
+      s.src = `https://maps.googleapis.com/maps/api/js?key=${cfg.googleMapsApiKey}&libraries=visualization&callback=initMap`;
+      s.async = true;
+      s.defer = true;
+      document.head.appendChild(s);
+    })();
+  </script>
+</body>
+</html>
