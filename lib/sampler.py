@@ -119,6 +119,16 @@ class Sampler:
             raise RuntimeError("Sampler already running")
 
         points = build_grid(self.bbox, self.step_meters)
+
+        # Step-aware cache: wipe stale points if grid resolution changed.
+        # Without this, mixed-density rows (old 1km + new 500m) coexist in cache
+        # and render as overlapping heatmaps with grid artifacts.
+        prev_step = self.cache.get_meta("step_meters")
+        cur_step = str(self.step_meters)
+        if prev_step is not None and prev_step != cur_step:
+            self.cache.clear_scores()
+        self.cache.set_meta("step_meters", cur_step)
+
         self.state = SamplerState(
             running=True,
             phase="fetching_amenities",

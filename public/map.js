@@ -67,16 +67,18 @@ function setStatus(text, tone = 'info') {
 }
 
 function radiusForZoom(zoom) {
-  // Calibrated for 500m grid spacing: radius ~1.3x cell-spacing-in-pixels
-  // → neighboring blobs blend smoothly without saturating.
-  // 500m at zoom 10 ≈ 4px on screen; at zoom 18 ≈ 1024px.
+  // Tuned for 500m grid: scales exponentially with zoom but is clamped to
+  // [14, 150] px. Below z11 the floor (14) keeps low-zoom blobs visible;
+  // above ~z14 the ceiling (150) dominates so radius does not blow up at z18.
   const base = 22;
   return Math.max(14, Math.min(150, Math.round(base * Math.pow(2, zoom - 11))));
 }
 
 function opacityForZoom(zoom) {
-  // Lower opacity overall keeps overlapping layers (walk + transit + bike)
-  // legible. Tapers slightly at high zoom.
+  // Intentional: opacity DECREASES past z12. At low zoom blobs barely overlap
+  // so we want them solid; at high zoom many blobs stack per pixel and full
+  // opacity would over-saturate (especially with all 3 layers on). Floor 0.30
+  // keeps them visible at z18.
   const o = 0.55 - 0.025 * Math.max(0, zoom - 12);
   return Math.max(0.30, Math.min(0.65, o));
 }
