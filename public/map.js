@@ -67,13 +67,20 @@ function setStatus(text, tone = 'info') {
 }
 
 function radiusForZoom(zoom) {
-  const base = 14;
-  return Math.max(8, Math.min(80, Math.round(base * Math.pow(2, zoom - 11))));
+  // Tuned for 500m grid: scales exponentially with zoom but is clamped to
+  // [14, 150] px. Below z11 the floor (14) keeps low-zoom blobs visible;
+  // above ~z14 the ceiling (150) dominates so radius does not blow up at z18.
+  const base = 22;
+  return Math.max(14, Math.min(150, Math.round(base * Math.pow(2, zoom - 11))));
 }
 
 function opacityForZoom(zoom) {
-  const o = 0.4 + 0.04 * (zoom - 11);
-  return Math.max(0.4, Math.min(0.85, o));
+  // Intentional: opacity DECREASES past z12. At low zoom blobs barely overlap
+  // so we want them solid; at high zoom many blobs stack per pixel and full
+  // opacity would over-saturate (especially with all 3 layers on). Floor 0.30
+  // keeps them visible at z18.
+  const o = 0.55 - 0.025 * Math.max(0, zoom - 12);
+  return Math.max(0.30, Math.min(0.65, o));
 }
 
 function buildWeightedPoints(metric) {
