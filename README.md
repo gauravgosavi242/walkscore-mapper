@@ -1,20 +1,45 @@
 # walkscore-mapper
 
-Interactive heatmaps of **Walkability**, **Transit**, and **Bike** scores across the SF Bay Area (South Bay, East Bay, Silicon Valley). Python/FastAPI backend, Google Maps Visualization frontend, SQLite cache, OpenStreetMap-based scoring (no Walk Score API key needed).
+Interactive heatmaps of **Walkability**, **Transit**, and **Bike** scores across the SF Bay Area. Python/FastAPI backend, Google Maps frontend, OpenStreetMap-based scoring (no Walk Score API key needed). Calibrated to Walk Score ground truth — **walk MAE = 6.1**, **transit MAE = 7.1** on 79 scraped Bay Area anchors.
+
+![Bay Area walkability heatmap](docs/screenshots/01-bay-area-walk.png)
 
 ## Features
 
-- **No API key for scoring** — uses OpenStreetMap data via Overpass API (free, unlimited).
-- Faithful replica of Walk Score's published methodology (9 amenity categories, distance decay).
+- **No Walk Score API key required** — scoring computed locally from OpenStreetMap via Overpass.
+- Auto-tuned against scraped Walk Score ground truth (`scripts/scrape_anchors.py` + `scripts/autotune.py`).
 - Three toggleable Google Maps `HeatmapLayer`s (walk / transit / bike).
 - Custom 0–100 gradient: light red (0–39) → orange (40–79) → deep green (80–100).
 - Radius and opacity scale dynamically with zoom (max zoom 18).
 - FastAPI backend with auto-generated `/docs` (Swagger UI).
 - SQLite cache + persisted OSM dataset. Re-scoring is instant.
-- Configurable port via `.env` (default `8080`).
-- **Full Bay Area at 1km resolution scored in ~30 seconds** (vs 5 days for Walk Score API).
+- Full Bay Area (22k points, 1km grid) scored in **~3 seconds** after data fetch.
 
-## Quick start
+## Screenshots
+
+| Walk Score only (default) | All three layers stacked |
+|---|---|
+| ![](docs/screenshots/01-bay-area-walk.png) | ![](docs/screenshots/03-all-layers.png) |
+
+| Side panel close-up | SF zoomed in (zoom 13) |
+|---|---|
+| ![](docs/screenshots/05-side-panel.png) | ![](docs/screenshots/04-sf-zoomed.png) |
+
+## Run it locally
+
+### 1. Get a Google Maps API key (~5 min, free)
+
+1. Open https://console.cloud.google.com → sign in
+2. **Select a project** dropdown → **NEW PROJECT** → name it anything → **Create**
+3. Left menu → **APIs & Services** → **Library** → search **Maps JavaScript API** → click → **ENABLE**
+4. **APIs & Services** → **Credentials** → **+ CREATE CREDENTIALS** → **API key** → copy the key (looks like `AIzaSy...`)
+5. Click the key to edit it:
+   - **Application restrictions** → **HTTP referrers** → add `http://localhost:*/*`
+   - **API restrictions** → **Restrict key** → check **Maps JavaScript API**
+   - **Save**
+6. Billing prompt: required for free tier, but you get $200/month credit (~28k loads). Personal use ≈ $0.
+
+### 2. Clone + install
 
 ```bash
 git clone https://github.com/gauravgosavi242/walkscore-mapper
@@ -22,18 +47,41 @@ cd walkscore-mapper
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env                # add GOOGLE_MAPS_API_KEY only
-python scripts/sample.py            # ~30s — fetches OSM + scores grid
-python server.py                    # http://localhost:8080
 ```
 
-## Only required key
+### 3. Configure
 
-| Variable              | Where to get one |
-|-----------------------|-----------------|
-| `GOOGLE_MAPS_API_KEY` | https://console.cloud.google.com — enable **Maps JavaScript API** |
+```bash
+cp .env.example .env
+# edit .env — paste your GOOGLE_MAPS_API_KEY
+```
 
-That's it. Walk Score data is computed locally from OSM.
+### 4. Fetch OSM data + score the grid (~3 minutes, one-time)
+
+```bash
+python scripts/sample.py
+```
+
+Phases printed live:
+- `fetching_amenities` — ~90s, one Overpass query for all Bay Area amenities
+- `fetching_transit` — ~15s, public transit stops
+- `fetching_intersections` — ~150s, walkable street nodes (tiled)
+- `scoring` — ~3s for 22k grid points (KD-tree spatial lookup)
+
+Output cached in `data/cache.db` + `data/*.json`. Re-runs skip the fetch unless `--force`.
+
+### 5. Start the server
+
+```bash
+python server.py
+```
+
+Open http://localhost:8080 — heatmap loads automatically from cache.
+
+| Variable              | Default      | Required? |
+|-----------------------|--------------|-----------|
+| `GOOGLE_MAPS_API_KEY` | —            | **yes**   |
+| `PORT`                | `8080`       | no        |
 
 ## How scoring works
 

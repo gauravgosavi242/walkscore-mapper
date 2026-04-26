@@ -221,6 +221,7 @@ window.initMap = async function initMap() {
     gestureHandling: 'greedy',
   });
 
+  window.__appMap__ = state.map;  // exposed for headless screenshots
   state.map.addListener('zoom_changed', applyZoomScaling);
 
   bindToggles();
