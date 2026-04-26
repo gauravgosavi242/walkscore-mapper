@@ -67,13 +67,18 @@ function setStatus(text, tone = 'info') {
 }
 
 function radiusForZoom(zoom) {
-  const base = 14;
-  return Math.max(8, Math.min(80, Math.round(base * Math.pow(2, zoom - 11))));
+  // Calibrated for 500m grid spacing: radius ~1.3x cell-spacing-in-pixels
+  // → neighboring blobs blend smoothly without saturating.
+  // 500m at zoom 10 ≈ 4px on screen; at zoom 18 ≈ 1024px.
+  const base = 22;
+  return Math.max(14, Math.min(150, Math.round(base * Math.pow(2, zoom - 11))));
 }
 
 function opacityForZoom(zoom) {
-  const o = 0.4 + 0.04 * (zoom - 11);
-  return Math.max(0.4, Math.min(0.85, o));
+  // Lower opacity overall keeps overlapping layers (walk + transit + bike)
+  // legible. Tapers slightly at high zoom.
+  const o = 0.55 - 0.025 * Math.max(0, zoom - 12);
+  return Math.max(0.30, Math.min(0.65, o));
 }
 
 function buildWeightedPoints(metric) {

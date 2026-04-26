@@ -13,7 +13,8 @@ Interactive heatmaps of **Walkability**, **Transit**, and **Bike** scores across
 - Radius and opacity scale dynamically with zoom (max zoom 18).
 - FastAPI backend with auto-generated `/docs` (Swagger UI).
 - SQLite cache + persisted OSM dataset. Re-scoring is instant.
-- Full Bay Area (22k points, 1km grid) scored in **~3 seconds** after data fetch.
+- Full Bay Area (88k points, 500m grid) scored in **~10 seconds** after data fetch.
+- Smooth continuous heatmap (no grid artifacts) — overlapping radii blend to match Walk Score's Explore look.
 
 ## Screenshots
 
@@ -104,7 +105,7 @@ Reference: https://www.walkscore.com/methodology.shtml
 | `BBOX_LAT_MAX`        | `38.5`       | Bounding box north edge                |
 | `BBOX_LNG_MIN`        | `-123.0`     | Bounding box west edge                 |
 | `BBOX_LNG_MAX`        | `-121.5`     | Bounding box east edge                 |
-| `STEP_METERS`         | `1000`       | Grid resolution (lower = denser)       |
+| `STEP_METERS`         | `500`        | Grid resolution in meters (lower = smoother heatmap) |
 | `DEFAULT_LAT`         | `37.65`      | Initial map center latitude            |
 | `DEFAULT_LNG`         | `-122.1`     | Initial map center longitude           |
 | `DEFAULT_ZOOM`        | `10`         | Initial zoom level                     |
@@ -162,11 +163,12 @@ walkscore-mapper/
 
 ## Grid sizing reference
 
-| `STEP_METERS` | Approx. points | Time to score (M2 Mac) |
-|---------------|----------------|------------------------|
-| 2000          | ~5.5k          | ~22s                   |
-| 1000          | ~22k           | ~90s                   |
-| 500           | ~88k           | ~6 min                 |
+| `STEP_METERS` | Approx. points | Score time | Visual quality                |
+|---------------|----------------|------------|-------------------------------|
+| 2000          | ~5.5k          | ~3s        | coarse, visible blocks        |
+| 1000          | ~22k           | ~3s        | grid pattern at high zoom     |
+| **500** (default) | **~88k**   | **~10s**   | **smooth continuous heatmap** |
+| 250           | ~352k          | ~45s       | overkill for 1mi-radius scoring |
 
 ## Packaging for another machine
 

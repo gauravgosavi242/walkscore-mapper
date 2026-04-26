@@ -21,7 +21,7 @@ bbox = BBox(
     lng_min=float(os.getenv("BBOX_LNG_MIN", "-123.0")),
     lng_max=float(os.getenv("BBOX_LNG_MAX", "-121.5")),
 )
-step_meters = float(os.getenv("STEP_METERS", "1000"))
+step_meters = float(os.getenv("STEP_METERS", "500"))
 default_lat = float(os.getenv("DEFAULT_LAT", "37.65"))
 default_lng = float(os.getenv("DEFAULT_LNG", "-122.1"))
 default_zoom = int(os.getenv("DEFAULT_ZOOM", "10"))

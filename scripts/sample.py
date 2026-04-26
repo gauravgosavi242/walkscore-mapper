@@ -40,7 +40,7 @@ async def main():
         lng_min=float(os.getenv("BBOX_LNG_MIN", "-123.0")),
         lng_max=float(os.getenv("BBOX_LNG_MAX", "-121.5")),
     )
-    step = args.step or int(os.getenv("STEP_METERS", "1000"))
+    step = args.step or int(os.getenv("STEP_METERS", "500"))
 
     sampler = Sampler(bbox=bbox, step_meters=step)
 
