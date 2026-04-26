@@ -18,8 +18,10 @@ from .cache import ScoreCache, DATA_DIR
 from .osm_walkability import (
     WalkabilityIndex,
     TransitIndex,
+    IntersectionIndex,
     fetch_amenities,
     fetch_transit_stops,
+    fetch_intersections,
     save_amenities,
     load_amenities,
     AMENITIES_FILE,
@@ -65,7 +67,7 @@ def export_json(cache: ScoreCache) -> Path:
 @dataclass
 class SamplerState:
     running: bool = False
-    phase: str = "idle"  # idle | fetching_amenities | fetching_transit | scoring | done
+    phase: str = "idle"
     total: int = 0
     processed: int = 0
     cache_hits: int = 0
@@ -76,6 +78,7 @@ class SamplerState:
     finished_at: int | None = None
     amenities_count: int = 0
     transit_count: int = 0
+    intersection_count: int = 0
 
     def as_dict(self, cached: int = 0) -> dict:
         return {
@@ -91,6 +94,7 @@ class SamplerState:
             "finishedAt": self.finished_at,
             "amenitiesCount": self.amenities_count,
             "transitCount": self.transit_count,
+            "intersectionCount": self.intersection_count,
             "cached": cached,
         }
 
@@ -147,12 +151,26 @@ class Sampler:
             if on_progress:
                 on_progress(self.status())
 
-            # Phase 3: build indices
+            # Phase 3: fetch intersection nodes
+            self.state.phase = "fetching_intersections"
+            intersections_file = DATA_DIR / "intersections.json"
+            if force_refetch or not intersections_file.exists():
+                intersections = await fetch_intersections(self.bbox.asdict())
+                intersections_file.write_text(json.dumps(intersections))
+                self.state.api_calls += 1
+            else:
+                intersections = json.loads(intersections_file.read_text())
+            self.state.intersection_count = len(intersections)
+            if on_progress:
+                on_progress(self.status())
+
+            # Phase 4: build indices
             self.state.phase = "scoring"
             walk_idx = WalkabilityIndex(amenities)
             transit_idx = TransitIndex(stops)
+            intersection_idx = IntersectionIndex(intersections)
 
-            # Phase 4: score grid
+            # Phase 5: score grid
             for lat, lng in points:
                 if self._abort:
                     break
@@ -161,7 +179,7 @@ class Sampler:
                     self.state.cache_hits += 1
                 else:
                     try:
-                        walk = walk_idx.score_walk(lat, lng)
+                        walk = walk_idx.score_walk(lat, lng, intersection_idx=intersection_idx)
                         transit = transit_idx.score(lat, lng)
                         bike = score_bike(lat, lng, walk_idx)
                         self.cache.put(lat, lng, walk, transit, bike)
